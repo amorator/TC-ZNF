@@ -1097,6 +1097,10 @@ document.addEventListener('click', function (e) {
   try {
     const a = e.target && e.target.closest && e.target.closest('a[data-page]');
     if (!a) return;
+    const path = (window.location && window.location.pathname) || '';
+    const onRegistratorsAdmin = path.indexOf('/registrators') !== -1
+      && !document.querySelector("section[data-testid='users-section']");
+    if (onRegistratorsAdmin) return;
     // Soft-refresh intercept for Users/Groups paginations
     try {
       const li = a.closest('li.page-item');

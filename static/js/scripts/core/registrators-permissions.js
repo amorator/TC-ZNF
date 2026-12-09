@@ -1,30 +1,58 @@
 // Registrators Permissions Module
 // Управление правами доступа для регистраторов
 
+function regGetUrlParam(name) {
+  try {
+    return (new URL(window.location.href)).searchParams.get(name) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function regResolveListState(which, pageOverride, termOverride) {
+  var isGroups = which === "groups";
+  var pageKey = isGroups ? "page_groups" : "page_users";
+  var sizeKey = isGroups ? "page_size_groups" : "page_size_users";
+  var qKey = isGroups ? "q_groups" : "q_users";
+  var page = pageOverride;
+  if (page == null || page === "") {
+    page = parseInt(regGetUrlParam(pageKey) || "1", 10) || 1;
+  }
+  var pageSize = parseInt(regGetUrlParam(sizeKey) || "10", 10) || 10;
+  var term = termOverride;
+  if (term == null) {
+    term = regGetUrlParam(qKey) || "";
+  }
+  return { page: page, pageSize: pageSize, term: String(term || "").trim() };
+}
+
 // Load permissions for registrator
 function loadRegPermissions(pageGroups, pageUsers, termGroups, termUsers) {
   var rid = window.currentRegistratorId;
   if (!rid) return;
 
+  var groupsState = regResolveListState("groups", pageGroups, termGroups);
+  var usersState = regResolveListState("users", pageUsers, termUsers);
+
   Promise.all([
     fetch(
       "/api/groups?page=" +
-        (pageGroups || 1) +
-        "&page_size=10" +
-        (termGroups
-          ? "&search=" + encodeURIComponent(termGroups) +
-            "&q=" + encodeURIComponent(termGroups)
+        groupsState.page +
+        "&page_size=" + groupsState.pageSize +
+        (groupsState.term
+          ? "&search=" + encodeURIComponent(groupsState.term) +
+            "&q=" + encodeURIComponent(groupsState.term)
           : "")
     , { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }).then(function (r) {
       return r.json();
     }),
     fetch(
       "/api/users?page=" +
-        (pageUsers || 1) +
-        "&page_size=10" +
-        (termUsers
-          ? "&search=" + encodeURIComponent(termUsers) +
-            "&q=" + encodeURIComponent(termUsers)
+        usersState.page +
+        "&page_size=" + usersState.pageSize +
+        (usersState.term
+          ? "&search=" + encodeURIComponent(usersState.term) +
+            "&q=" + encodeURIComponent(usersState.term)
           : "")
     , { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' }).then(function (r) {
       return r.json();
@@ -596,19 +624,23 @@ function renderPagination(which, resp) {
       } catch(_) {}
       var q = getRegSearchValue(which);
       loadPage(which, targetPage, q);
-      // Reflect in URL without reload
       try {
-        var u2 = new URL(window.location.href);
-        var size2 = pageSize || 10;
-        if (which === 'groups') {
-          u2.searchParams.set('page_groups', String(targetPage));
-          u2.searchParams.set('page_size_groups', String(size2));
-        } else {
-          u2.searchParams.set('page_users', String(targetPage));
-          u2.searchParams.set('page_size_users', String(size2));
+        if (window.setUrlParams) {
+          if (which === 'groups') {
+            window.setUrlParams({
+              page_groups: targetPage,
+              page_size_groups: pageSize || 10,
+              q_groups: q || null
+            });
+          } else {
+            window.setUrlParams({
+              page_users: targetPage,
+              page_size_users: pageSize || 10,
+              q_users: q || null
+            });
+          }
         }
-        window.history.replaceState(null, '', u2.pathname + '?' + u2.searchParams.toString());
-      } catch(_) {}
+      } catch (_) {}
     };
     li.appendChild(a);
     return li;
@@ -656,12 +688,12 @@ function renderPagination(which, resp) {
   pagination.appendChild(mk("»", pages, current === pages, false));
 }
 
-// Load page
+// Load page (preserve the other list's page/search)
 function loadPage(which, page, q) {
   if (which === "groups") {
-    loadRegPermissions(page, null, q, null);
+    loadRegPermissions(page, undefined, q, undefined);
   } else if (which === "users") {
-    loadRegPermissions(null, page, null, q);
+    loadRegPermissions(undefined, page, undefined, q);
   }
 }
 
@@ -696,6 +728,11 @@ function bindRegistratorsSearchbars() {
           } catch(_) {}
         }
         loadPage('groups', page, val);
+        try {
+          if (window.setUrlParams) {
+            window.setUrlParams({ q_groups: val || null, page_groups: page });
+          }
+        } catch (_) {}
       }, 300);
       gx.addEventListener('input', gHandler);
       gx.addEventListener('change', gHandler);
@@ -736,6 +773,11 @@ function bindRegistratorsSearchbars() {
           } catch(_) {}
         }
         loadPage('users', page, val);
+        try {
+          if (window.setUrlParams) {
+            window.setUrlParams({ q_users: val || null, page_users: page });
+          }
+        } catch (_) {}
       }, 300);
       ux.addEventListener('input', uHandler);
       ux.addEventListener('change', uHandler);

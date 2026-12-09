@@ -6,6 +6,8 @@ from datetime import datetime as dt, datetime
 from functools import wraps
 from io import BytesIO
 from os import path, listdir, stat
+from mimetypes import guess_type
+import html
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from flask import render_template, request, jsonify, Response, abort, send_file, make_response
@@ -2426,7 +2428,115 @@ def register(app, socketio=None):
 			app.flash_error(e)
 			return jsonify({'status': 'error', 'message': str(e)}), 500
 
-	# --- Logs listing and viewing ---
+	# --- Temp recording files listing ---
+	@app.route('/admin/tempfiles_list', methods=['GET'])
+	@require_permissions(ADMIN_VIEW_PAGE)
+	def admin_tempfiles_list():
+		"""Return list of .webm temp files in tmp/upload (name, size, mtime, parsed owner)."""
+		try:
+			import re as _re
+			files_root = app._sql.config['files'].get('root', '')
+			tmp_dir = app._sql.config['files'].get('tmp_dir') or path.join(files_root, 'tmp', 'upload')
+			if not path.isdir(tmp_dir):
+				return jsonify({'status': 'success', 'tmp_dir': tmp_dir, 'items': []})
+			items = []
+			for name in os.listdir(tmp_dir):
+				full = path.join(tmp_dir, name)
+				if not path.isfile(full):
+					continue
+				if name.startswith('.'):
+					continue
+				st = os.stat(full)
+				m = _re.match(r'^(\d+)_(\d+)_(\d+)_(\d+)\.webm$', name) if name.endswith('.webm') else None
+				owner_name = ''
+				if m:
+					try:
+						user_id = int(m.group(1))
+						cat_id = int(m.group(2))
+						sub_id = int(m.group(3))
+						user_row = app._sql.user_by_id([user_id])
+						if user_row:
+							owner_name = getattr(user_row, 'name', None) or getattr(user_row, 'login', None) or ''
+						cat_row = app._sql.category_by_id([cat_id])
+						if cat_row:
+							cat_name = getattr(cat_row, "display_name", None) or ""
+						sub_row = app._sql.subcategory_by_id([sub_id])
+						if sub_row:
+							sub_name = getattr(sub_row, "display_name", None) or ""
+					except Exception:
+						pass
+				else:
+					cat_id = 0
+					sub_id = 0
+					cat_name = ""
+					sub_name = ""
+				user_id = int(m.group(1)) if m else 0
+				items.append({
+					'name': name,
+					'size': int(st.st_size),
+					'mtime': int(st.st_mtime),
+					'owner': owner_name,
+					'user_id': user_id,
+					'cat_id': cat_id,
+					'sub_id': sub_id,
+					'is_recording': m is not None,
+					'cat_name': cat_name,
+					'sub_name': sub_name,
+				})
+			# Scan for abandoned recordings when admin views temp files
+			try:
+			    from routes.files import log_abandoned_recordings
+			    log_abandoned_recordings(app)
+			except Exception:
+			    pass
+			items.sort(key=lambda x: x.get('mtime', 0), reverse=True)
+			return jsonify({'status': 'success', 'tmp_dir': tmp_dir, 'items': items})
+		except Exception as e:
+			app.flash_error(e)
+			return jsonify({'status': 'error', 'message': str(e)}), 500
+
+	@app.route('/admin/tempfiles/view', methods=['GET'])
+	@require_permissions(ADMIN_VIEW_PAGE)
+	def admin_tempfiles_view():
+		"""Serve a temp .webm file inline (open) or as download if not viewable."""
+		try:
+			name = (request.args.get('name') or '').strip()
+			if not name:
+				return abort(400)
+			name = path.basename(name)
+			files_root = app._sql.config['files'].get('root', '')
+			tmp_dir = app._sql.config['files'].get('tmp_dir') or path.join(files_root, 'tmp', 'upload')
+			full = path.join(tmp_dir, name)
+			if not path.isfile(full):
+				return abort(404)
+			mime_type, _ = guess_type(name)
+			if mime_type is None:
+				mime_type = 'application/octet-stream'
+			return send_file(full, mimetype=mime_type, as_attachment=False, download_name=name)
+		except Exception as e:
+			app.flash_error(e)
+			return Response(str(e), status=500, mimetype='text/plain; charset=utf-8')
+
+	@app.route('/admin/tempfiles/download', methods=['GET'])
+	@require_permissions(ADMIN_VIEW_PAGE)
+	def admin_tempfiles_download():
+		"""Download a temp file as attachment."""
+		try:
+			name = (request.args.get('name') or '').strip()
+			if not name:
+				return abort(400)
+			name = path.basename(name)
+			files_root = app._sql.config['files'].get('root', '')
+			tmp_dir = app._sql.config['files'].get('tmp_dir') or path.join(files_root, 'tmp', 'upload')
+			full = path.join(tmp_dir, name)
+			if not path.isfile(full):
+				return abort(404)
+			return send_file(full, as_attachment=True, download_name=name)
+		except Exception as e:
+			app.flash_error(e)
+			return Response(str(e), status=500, mimetype='text/plain; charset=utf-8')
+
+# --- Logs listing and viewing ---
 	@app.route('/admin/logs_list', methods=['GET'])
 	@require_permissions(ADMIN_VIEW_PAGE)
 	def admin_logs_list():
@@ -2475,6 +2585,8 @@ def register(app, socketio=None):
 				return abort(404)
 			with open(full, 'r', encoding='utf-8', errors='replace') as f:
 				data = f.read()
+			# Decode HTML entities (e.g. &quot; -> ")
+			data = html.unescape(data)
 			return Response(data, mimetype='text/plain; charset=utf-8')
 		except Exception as e:
 			app.flash_error(e)

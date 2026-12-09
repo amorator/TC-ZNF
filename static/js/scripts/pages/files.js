@@ -1547,9 +1547,16 @@ window.openRegistratorImport = function () {
             const option = document.createElement('option');
             option.value = r.id;
             option.textContent = r.name || 'Unnamed';
-            // Store url_template for buildFileUrl function
             if (r.url_template) {
               option.setAttribute('data-template', r.url_template);
+            }
+            if (r.path_placeholders && r.path_placeholders.length) {
+              option.setAttribute('data-path-placeholders', JSON.stringify(r.path_placeholders));
+            } else if (r.url_template) {
+              option.setAttribute(
+                'data-path-placeholders',
+                JSON.stringify(parsePathPlaceholdersFromTemplate(r.url_template))
+              );
             }
             picker.appendChild(option);
           });
@@ -1623,36 +1630,110 @@ function showRegistratorError(message) {
   }
 }
 
-// Load registrator level
+var REG_PLACEHOLDER_LABELS = {
+  date: 'Дата',
+  user: 'Пользователь',
+  time: 'Время',
+  type: 'Тип',
+  file: 'Файл'
+};
+
+function parsePathPlaceholdersFromTemplate(tpl) {
+  var names = [];
+  if (!tpl) return names;
+  var re = /<\s*([a-zA-Z0-9_\-]+)\s*>|\{\s*([a-zA-Z0-9_\-]+)\s*\}/g;
+  var m;
+  while ((m = re.exec(tpl))) {
+    var n = (m[1] || m[2] || '').toLowerCase();
+    if (n && n !== 'file' && names.indexOf(n) === -1) names.push(n);
+  }
+  return names;
+}
+
+function getSelectedRegistratorMeta() {
+  var picker = document.getElementById('reg-picker');
+  var opt = picker && picker.selectedOptions && picker.selectedOptions[0];
+  if (!opt || !opt.value) return null;
+  var pathPh = [];
+  try {
+    pathPh = JSON.parse(opt.getAttribute('data-path-placeholders') || '[]');
+  } catch (_) {}
+  if (!pathPh.length) {
+    pathPh = parsePathPlaceholdersFromTemplate(opt.getAttribute('data-template') || '');
+  }
+  if (!pathPh.length) {
+    pathPh = ['date', 'user', 'time', 'type'];
+  }
+  return {
+    id: parseInt(opt.value, 10),
+    pathPlaceholders: pathPh,
+    template: opt.getAttribute('data-template') || ''
+  };
+}
+
+function getRegPathPartsFromUI() {
+  var meta = getSelectedRegistratorMeta();
+  if (!meta) return {};
+  var parts = {};
+  meta.pathPlaceholders.forEach(function (ph, idx) {
+    var el = document.getElementById('reg-param-' + (idx + 1));
+    if (el && el.value) parts[ph] = el.value;
+  });
+  return parts;
+}
+
+function getRegParentPath(upToLevel) {
+  var meta = getSelectedRegistratorMeta();
+  if (!meta) return '';
+  var vals = [];
+  var limit = upToLevel != null ? upToLevel - 1 : meta.pathPlaceholders.length;
+  for (var i = 0; i < limit && i < meta.pathPlaceholders.length; i++) {
+    var el = document.getElementById('reg-param-' + (i + 1));
+    if (!el || !el.value) break;
+    vals.push(el.value);
+  }
+  return vals.join('/');
+}
+
+function getRegPlaceholderLabel(name) {
+  return REG_PLACEHOLDER_LABELS[name] || name;
+}
+
+// Load registrator level (level = 1-based index into path_placeholders)
 function loadRegistratorLevel(rid, level) {
   try {
-    const levels = ['date', 'user', 'time', 'type'];
-    const levelNames = ['Дата', 'Пользователь', 'Время', 'Тип'];
-    const currentLevel = levels[level - 1];
-    
+    const meta = getSelectedRegistratorMeta();
+    if (!meta) return;
+    const pathPh = meta.pathPlaceholders;
+    const currentLevel = pathPh[level - 1];
+    const isLastPathLevel = level === pathPh.length;
+
     if (!currentLevel) return;
-    
-    // Build parent path from previous selections
-    const parent = [];
-    for (let i = 1; i < level; i++) {
-      const prevSelect = document.getElementById(`reg-param-${i}`);
-      if (prevSelect && prevSelect.value) {
-        parent.push(prevSelect.value);
+
+    if (level === 1) {
+      for (let i = pathPh.length + 1; i <= 5; i++) {
+        const extraWrap = document.getElementById(`reg-param-${i}-wrap`);
+        const extraSelect = document.getElementById(`reg-param-${i}`);
+        if (extraWrap) extraWrap.classList.add('d-none');
+        if (extraSelect) {
+          extraSelect.innerHTML = '<option value="">Выберите...</option>';
+          extraSelect.removeAttribute('data-placeholder');
+        }
       }
     }
-    
-    // Show current level wrapper
+
+    const parent = getRegParentPath(level);
+
     const wrap = document.getElementById(`reg-param-${level}-wrap`);
     const select = document.getElementById(`reg-param-${level}`);
     const label = document.getElementById(`reg-param-${level}-label`);
-    
+
     if (!wrap || !select || !label) return;
-    
-    // Update label
-    label.textContent = levelNames[level - 1];
-    
-    // Fetch entries
-    const url = `/registrators/${rid}/browse?level=${currentLevel}&parent=${parent.join('/')}`;
+
+    label.textContent = getRegPlaceholderLabel(currentLevel);
+    select.setAttribute('data-placeholder', currentLevel);
+
+    const url = `/registrators/${rid}/browse?level=${encodeURIComponent(currentLevel)}&parent=${encodeURIComponent(parent)}`;
     
     fetch(url, {
       credentials: 'same-origin'
@@ -1716,11 +1797,9 @@ function loadRegistratorLevel(rid, level) {
           // Show wrapper immediately
           wrap.classList.remove('d-none');
           
-          // If only one entry, auto-select it and proceed to next level
           if (filteredEntries.length === 1) {
             select.value = filteredEntries[0];
-            // If this is the 'type' level, load files after auto-selecting
-            if (currentLevel === 'type') {
+            if (isLastPathLevel) {
               setTimeout(function() {
                 loadRegistratorFiles(rid);
               }, 100);
@@ -1730,44 +1809,34 @@ function loadRegistratorLevel(rid, level) {
               }, 100);
             }
           } else {
-            // Hide and reset all subsequent levels
-            for (let i = level + 1; i <= 4; i++) {
+            for (let i = level + 1; i <= 5; i++) {
               const nextWrap = document.getElementById(`reg-param-${i}-wrap`);
               const nextSelect = document.getElementById(`reg-param-${i}`);
               if (nextWrap && nextSelect) {
                 nextWrap.classList.add('d-none');
                 nextSelect.innerHTML = '<option value="">Выберите...</option>';
+                nextSelect.removeAttribute('data-placeholder');
                 nextSelect.onchange = null;
               }
             }
-            
-            // Hide files list when parameters change (unless this is the last level)
-            if (currentLevel !== 'type') {
+
+            if (!isLastPathLevel) {
               const filesWrap = document.getElementById('reg-files-wrap');
-              if (filesWrap) {
-                filesWrap.classList.add('d-none');
-              }
+              if (filesWrap) filesWrap.classList.add('d-none');
             }
-            
-            // Check if this is the last level (type) and load files if so
-            if (currentLevel === 'type') {
+
+            if (isLastPathLevel) {
               loadRegistratorFiles(rid);
             }
-            
-            // Set up change handler for next level if not last
-            if (currentLevel !== 'type') {
+
+            if (!isLastPathLevel) {
               select.onchange = function() {
                 loadRegistratorLevel(rid, level + 1);
               };
             } else {
-              // For type level, trigger file load on change
               select.onchange = function() {
-                // Hide previous files list
                 const filesWrap = document.getElementById('reg-files-wrap');
-                if (filesWrap) {
-                  filesWrap.classList.add('d-none');
-                }
-                // Load new files
+                if (filesWrap) filesWrap.classList.add('d-none');
                 loadRegistratorFiles(rid);
               };
             }
@@ -1811,29 +1880,18 @@ function loadRegistratorLevel(rid, level) {
 // Load registrator files list
 function loadRegistratorFiles(rid) {
   try {
-    // Get all parameter values (only first 4 parameters)
-    const params = [];
-    for (let i = 1; i <= 4; i++) {
-      const paramEl = document.getElementById(`reg-param-${i}`);
-      if (paramEl && paramEl.value) {
-        params.push(paramEl.value);
-      }
-    }
-    
-    if (params.length < 4) {
-      // Not all parameters selected yet
+    const meta = getSelectedRegistratorMeta();
+    if (!meta) return;
+    const parts = getRegPathPartsFromUI();
+
+    if (Object.keys(parts).length < meta.pathPlaceholders.length) {
       const filesWrap = document.getElementById('reg-files-wrap');
-      if (filesWrap) {
-        filesWrap.classList.add('d-none');
-      }
+      if (filesWrap) filesWrap.classList.add('d-none');
       return;
     }
-    
-    // Build parent path
-    const parent = params.slice(0, 4).join('/');
-    
-    // Fetch files
-    const url = `/registrators/${rid}/browse?level=file&parent=${parent}`;
+
+    const parent = meta.pathPlaceholders.map(function (ph) { return parts[ph]; }).join('/');
+    const url = `/registrators/${rid}/browse?level=file&parent=${encodeURIComponent(parent)}`;
     
     fetch(url, {
       credentials: 'same-origin'
@@ -1987,58 +2045,24 @@ window.submitRegistratorImport = function () {
 
 function buildFileUrl(fileName) {
   try {
-    var sel = document.getElementById("reg-picker");
-    var opt = sel && sel.selectedOptions && sel.selectedOptions[0];
-    var tpl = (opt && opt.getAttribute("data-template")) || "";
-    if (!tpl) return "";
+    var meta = getSelectedRegistratorMeta();
+    if (!meta || !meta.template) return "";
 
-    // Get all selected values from parameters
-    var selectedValues = [];
-    for (var i = 1; i <= 5; i++) {
-      var paramSel = document.getElementById("reg-param-" + i);
-      if (paramSel && paramSel.value) {
-        selectedValues.push(paramSel.value);
-      }
-    }
-
-    // Extract placeholders from template
-    var names = [];
-    try {
-      (tpl.match(/\{\s*([a-zA-Z0-9_\-]+)\s*\}/g) || []).forEach(function (
-        m
-      ) {
-        var n = m.replace(/^[^{]*\{\s*|\s*\}[^}]*$/g, "");
-        if (n && names.indexOf(n) === -1) names.push(n);
-      });
-      (tpl.match(/<\s*([a-zA-Z0-9_\-]+)\s*>/g) || []).forEach(function (m) {
-        var n = m.replace(/^[^<]*<\s*|\s*>[^>]*$/g, "");
-        if (n && names.indexOf(n) === -1) names.push(n);
-      });
-    } catch (_) {}
-
-    // Build URL by replacing placeholders with selected values
+    var tpl = meta.template;
+    var parts = getRegPathPartsFromUI();
     var url = tpl;
-    for (
-      var j = 0;
-      j < Math.min(selectedValues.length, names.length);
-      j++
-    ) {
-      var placeholder = "{" + names[j] + "}";
-      var altPlaceholder = "<" + names[j] + ">";
-      url = url.replace(placeholder, selectedValues[j]);
-      url = url.replace(altPlaceholder, selectedValues[j]);
-    }
 
-    // Replace file placeholder with actual filename
-    var filePlaceholder = "{file}";
-    var altFilePlaceholder = "<file>";
-    if (url.includes(filePlaceholder)) {
-      url = url.replace(filePlaceholder, fileName);
-    } else if (url.includes(altFilePlaceholder)) {
-      url = url.replace(altFilePlaceholder, fileName);
+    Object.keys(parts).forEach(function (ph) {
+      url = url.split('{' + ph + '}').join(parts[ph]);
+      url = url.split('<' + ph + '>').join(parts[ph]);
+    });
+
+    if (url.indexOf('{file}') !== -1) {
+      url = url.split('{file}').join(fileName);
+    } else if (url.indexOf('<file>') !== -1) {
+      url = url.split('<file>').join(fileName);
     } else {
-      // If no file placeholder, append filename
-      url = url.replace(/\/+$/, "") + "/" + fileName;
+      url = url.replace(/\/+$/, '') + '/' + fileName;
     }
 
     return url;

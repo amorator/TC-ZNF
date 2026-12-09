@@ -2,7 +2,12 @@ from flask import render_template, request, jsonify, Response
 from flask_login import current_user
 from modules.permissions import require_permissions, CATEGORIES_VIEW, CATEGORIES_MANAGE, ADMIN_ANY, FILES_UPLOAD
 from modules.logging import get_logger, log_action
-from modules.registrators import Registrator, parse_directory_listing
+from modules.registrators import (
+    Registrator,
+    parse_directory_listing,
+    placeholder_schema,
+    parse_parent_path,
+)
 from modules.sync_manager import emit_registrators_changed, SyncManager
 from datetime import datetime
 from json import loads, dumps
@@ -158,13 +163,19 @@ def register(app, socketio=None):
             rows = app._sql.execute_query(
                 f"SELECT id, name, url_template, enabled, display_order FROM {app._sql.config['db']['prefix']}_registrator ORDER BY display_order, name;",
                 [])
-            items = [{
-                'id': r[0],
-                'name': r[1],
-                'url_template': r[2],
-                'enabled': int(r[3]),
-                'display_order': int(r[4] or 0)
-            } for r in (rows or []) if r]
+            items = []
+            for r in (rows or []):
+                if not r:
+                    continue
+                item = {
+                    'id': r[0],
+                    'name': r[1],
+                    'url_template': r[2],
+                    'enabled': int(r[3]),
+                    'display_order': int(r[4] or 0),
+                }
+                item.update(placeholder_schema(r[2]))
+                items.append(item)
             # Enforce access filtering for non-admins: only enabled registrators user can view
             try:
                 is_admin = hasattr(current_user, 'has') and current_user.has(ADMIN_ANY)
@@ -196,8 +207,9 @@ def register(app, socketio=None):
                 'name': row[1],
                 'url_template': row[2],
                 'enabled': int(row[3]),
-                'display_order': int(row[4] or 0)
+                'display_order': int(row[4] or 0),
             }
+            item.update(placeholder_schema(row[2]))
             return jsonify({'status': 'success', 'item': item})
         except Exception as e:
             app.flash_error(e)
@@ -564,50 +576,38 @@ def register(app, socketio=None):
                 rows[0][3])
             if not enabled:
                 return jsonify({'status': 'error', 'message': 'disabled'}), 400
-            level = (request.args.get('level') or 'date').strip()
+            level = (request.args.get('level') or '').strip().lower()
             parent = (request.args.get('parent') or '').strip()
             r = Registrator(name, url_template, "", True, rid)
-            parts = {
-                'date': '',
-                'user': '',
-                'time': '',
-                'type': '',
-                'file': ''
-            }
+            path_ph = r.path_placeholders()
+            schema = placeholder_schema(url_template)
+
+            if not path_ph:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'url_template has no path placeholders'
+                }), 400
+
+            if not level:
+                level = path_ph[0]
+
+            parts = parse_parent_path(parent, path_ph)
             try:
-                if parent:
-                    pp = parent.split('/')
-                    keys = ['date', 'user', 'time', 'type']
-                    for i in range(min(len(pp), len(keys))):
-                        parts[keys[i]] = pp[i]
-            except Exception:
-                pass
-            if level == 'date':
-                url = r.base_url()
-            elif level == 'user':
-                url = r.build_partial_url(date=parts['date'])
-            elif level == 'time':
-                url = r.build_partial_url(date=parts['date'],
-                                          user=parts['user'])
-            elif level == 'type':
-                url = r.build_partial_url(date=parts['date'],
-                                          user=parts['user'],
-                                          time=parts['time'])
-            else:
-                url = r.build_partial_url(date=parts['date'],
-                                          user=parts['user'],
-                                          time=parts['time'],
-                                          type=parts['type'])
+                url = r.browse_url(level, parts)
+            except ValueError as ve:
+                return jsonify({'status': 'error', 'message': str(ve)}), 400
+
             entries = parse_directory_listing(url)
 
-            # Sort entries in reverse order for date and time levels
-            if level in ['date', 'time']:
+            if level in ('date', 'time'):
                 entries.sort(reverse=True)
 
             return jsonify({
                 'status': 'success',
                 'entries': entries,
-                'url': url
+                'url': url,
+                'level': level,
+                **schema,
             })
         except Exception as e:
             app.flash_error(e)

@@ -80,6 +80,26 @@ class LoggingConfig:
 						open(self.baseFilename, 'a').close()
 					except Exception:
 						pass
+
+			def emit(self, record):
+				"""Emit a record, recovering from I/O errors by reopening the file stream."""
+				try:
+					super().emit(record)
+				except OSError:
+					try:
+						# Try to reopen the file stream after an I/O error (e.g., disk full)
+						if self.stream:
+							try:
+								self.stream.close()
+							except Exception:
+								pass
+							self.stream = None
+						self.stream = self._open()
+						# Retry once
+						super().emit(record)
+					except Exception:
+						# Final fallback: let default handleError log to stderr
+						self.handleError(record)
 		# Root logger
 		root_logger = logging.getLogger()
 		root_logger.setLevel(logging.DEBUG)
@@ -228,8 +248,8 @@ class LoggingConfig:
 				encoding='utf-8',
 				utc=self.rotation_utc,
 			)
-			# Capture warnings and above in error.log
-			root_error_handler.setLevel(logging.WARNING)
+			# Capture only CRITICAL+ in error.log to avoid duplicating with dedicated error_logger
+			root_error_handler.setLevel(logging.CRITICAL)
 			root_error_formatter = logging.Formatter(
 				self.file_format,
 				datefmt=self.date_format
@@ -249,13 +269,51 @@ class LoggingConfig:
 			nl.setLevel(logging.WARNING)
 			# Let them propagate to root so they end up in app.log
 			nl.propagate = True
-		# No extra root filters; keep a single sink (app.log)
-	
+	# No extra root filters; keep a single sink (app.log)
+
+	def _recover_broken_handlers(self) -> bool:
+		"""Try to recover broken file handlers after an I/O error.
+
+		Closes and reopens streams for any file handlers that fail to write.
+		Returns True if at least one handler was recovered.
+		"""
+		recovered = False
+		for logger_name in ('', 'actions', 'access', 'error'):
+			logger = logging.getLogger(logger_name)
+			for handler in logger.handlers[:]:
+				if isinstance(handler, logging.handlers.BaseRotatingHandler):
+					try:
+						# Check if handler can write by trying to access the stream
+						if handler.stream and not handler.stream.closed:
+							# Test with a small write
+							try:
+								handler.stream.flush()
+							except OSError:
+								# Stream is broken, reopen it
+								try:
+									handler.stream.close()
+								except Exception:
+									pass
+								handler.stream = None
+								handler.stream = handler._open()
+								recovered = True
+						elif handler.stream is None or handler.stream.closed:
+							# Stream is absent or closed, reopen
+							handler.stream = handler._open()
+							recovered = True
+					except Exception:
+						# If recovery itself fails, remove the broken handler
+						try:
+							logger.removeHandler(handler)
+						except Exception:
+							pass
+		return recovered
+
 	def get_logger(self, name: str) -> logging.Logger:
 		"""Get logger instance."""
 		return logging.getLogger(name)
-	
-	def log_access(self, method: str, path: str, status: int, user: str = None, 
+
+	def log_access(self, method: str, path: str, status: int, user: str = None,
 				   ip: str = None, user_agent: str = None, duration: float = None):
 		"""Log HTTP access to access.log."""
 		# Filter noisy heartbeat/ping endpoints from access log
@@ -278,12 +336,12 @@ class LoggingConfig:
 		ip_info = f" ip={ip}" if ip else ""
 		ua_info = f" ua={user_agent}" if user_agent else ""
 		duration_info = f" duration={duration:.3f}s" if duration is not None else ""
-		
+
 		message = f'{method} {path} {status}{user_info}{ip_info}{ua_info}{duration_info}'
 		access_logger.info(message)
-	
-	def log_action(self, action: str, user: str, details: str = None, 
-			   ip: Optional[str] = None, success: bool = True, extra_data: dict = None):
+
+	def log_action(self, action: str, user: str, details: str = None,
+				   ip: Optional[str] = None, success: bool = True, extra_data: dict = None):
 		"""Логирует действие пользователя с расширенной информацией."""
 		actions_logger = logging.getLogger('actions')
 		status = "SUCCESS" if success else "FAILED"
@@ -322,18 +380,28 @@ class LoggingConfig:
 		# Merge context parts after extra_data for readability
 		if ctx_parts:
 			extra_info = (extra_info + ' ' + ' '.join(ctx_parts)).rstrip()
-		
+
 		# Формируем полное сообщение
 		message = f'{action} user={user} status={status}{ip_info}{details_info}{extra_info}'
-		
+
 		# Логирование действий
 		try:
-			actions_logger.info(message)
+			if success:
+				actions_logger.info(message)
+			else:
+				actions_logger.warning(message)
 		except Exception as e:
 			# Fallback to root logger
 			root_logger = logging.getLogger()
 			root_logger.error(f"log_action failed: {e}, message: {message}")
-		
+			# If root logger also failed, try to recover handlers
+			if self._recover_broken_handlers():
+				# Retry after recovery
+				try:
+					actions_logger.info(message)
+				except Exception:
+					pass
+
 		# Не дублируем в основной лог, чтобы избежать шума; actions.log уже содержит событие
 
 

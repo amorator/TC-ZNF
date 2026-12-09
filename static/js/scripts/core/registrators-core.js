@@ -183,7 +183,15 @@ function selectRegistrator(id) {
     }
   }
   if (window.loadRegPermissions) {
-    window.loadRegPermissions();
+    try {
+      var pg = parseInt((window.getUrlParam && window.getUrlParam('page_groups')) || '1', 10) || 1;
+      var pu = parseInt((window.getUrlParam && window.getUrlParam('page_users')) || '1', 10) || 1;
+      var qg = (window.getUrlParam && window.getUrlParam('q_groups')) || '';
+      var qu = (window.getUrlParam && window.getUrlParam('q_users')) || '';
+      window.loadRegPermissions(pg, pu, qg, qu);
+    } catch (_) {
+      window.loadRegPermissions();
+    }
   }
   var tbody = document.getElementById("registratorFilesTbody");
   if (tbody) tbody.innerHTML = "";

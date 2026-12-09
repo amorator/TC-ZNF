@@ -111,6 +111,36 @@
           </div>
         </div>
         <pre id="logsView" class="logs-view mb-0 p-3"></pre>
+        {% raw %}
+        <style>
+          .log-line-WARNING { color: #8a6d3b; background-color: #ffc107; font-weight: bold; border-radius: 3px; padding: 1px 4px; font-size: 1.05em; }
+          .log-line-ERROR { color: #721c24; background-color: #f5c6cb; font-weight: bold; border-radius: 3px; padding: 1px 4px; font-size: 1.05em; }
+          .log-line-CRITICAL { color: #fff; background-color: #dc3545; font-weight: bold; border-radius: 3px; padding: 1px 4px; font-size: 1.05em; }
+        </style>
+        <script>
+          (function(){
+            var _colorizing = false;
+            function colorizeLogs(){
+              if (_colorizing) return;
+              var el = document.getElementById('logsView');
+              if (!el) return;
+              var html = el.innerHTML;
+              if (html.indexOf('<span class="log-line-') >= 0) return; // already colorized
+              _colorizing = true;
+              html = html.replace(/(\[WARNING\])/g, '<span class="log-line-WARNING">$1</span>');
+              html = html.replace(/(\[ERROR\])/g, '<span class="log-line-ERROR">$1</span>');
+              html = html.replace(/(\[CRITICAL\])/g, '<span class="log-line-CRITICAL">$1</span>');
+              el.innerHTML = html;
+              _colorizing = false;
+            }
+            var el = document.getElementById('logsView');
+            if (el) {
+              var mo = new MutationObserver(function(){ setTimeout(colorizeLogs, 50); });
+              mo.observe(el, { childList: true, subtree: true });
+            }
+          })();
+        </script>
+        {% endraw %}
         <div class="border-top p-2">
           <div class="mb-2"><strong class="logs-caption">Логи</strong></div>
           <div class="table-responsive">
@@ -119,6 +149,30 @@
                 <tr class="table__head_row" role="row">
                   <th class="table__head_item" scope="col">Файл</th>
                   <th class="table__head_item text-end" scope="col">Размер</th>
+                </tr>
+              </thead>
+              <tbody class="table__body" role="rowgroup"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="border-top p-2">
+          <div class="mb-2"><strong class="logs-caption">Temp-файлы записей</strong>&nbsp;<small class="text-muted" id="tempfilesPath"></small></div>
+          <div class="table-responsive">
+            <table id="tempfilesTable" class="admin-page__table files-page__table users-page__table table table-striped table-hover table-sm align-middle table-colored mb-0 logs-table" role="table" aria-label="Таблица temp-файлов" data-testid="admin-tempfiles-table" style="table-layout:fixed">
+              <colgroup>
+                <col style="width:30%">
+                <col style="width:10%">
+                <col style="width:30%">
+                <col style="width:15%">
+                <col style="width:15%">
+              </colgroup>
+              <thead class="table__head">
+                <tr class="table__head_row" role="row">
+                  <th class="table__head_item" scope="col">Файл</th>
+                  <th class="table__head_item text-end" scope="col">Размер</th>
+                  <th class="table__head_item text-end" scope="col">Дата создания</th>
+                  <th class="table__head_item" scope="col">Владелец</th>
+                  <th class="table__head_item text-end" scope="col">cat/sub</th>
                 </tr>
               </thead>
               <tbody class="table__body" role="rowgroup"></tbody>
@@ -290,6 +344,74 @@
       // Expose for manual refresh hooks
       try { window.applyAdminOverflowTooltips = applyAll; } catch(_) {}
     })();
+  </script>
+
+  <script>
+    // Load temp recording files table
+    function loadTempFiles(){
+      var tbody = document.getElementById('tempfilesTable') && document.getElementById('tempfilesTable').querySelector('tbody');
+      var pathEl = document.getElementById('tempfilesPath');
+      if (!tbody) return;
+      fetch('/admin/tempfiles_list')
+        .then(function(r){ return r.json(); })
+        .then(function(data){
+          if (!data || data.status !== 'success') return;
+          if (pathEl) pathEl.textContent = '(' + (data.tmp_dir || '') + ')';
+          tbody.innerHTML = '';
+          var items = data.items || [];
+          for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            var tr = document.createElement('tr');
+            tr.className = 'table__body_row';
+            tr.style.cursor = 'pointer';
+            tr.title = 'Двойной клик для открытия';
+            tr.dataset.filename = it.name;
+            tr.addEventListener('dblclick', function(){
+              var url = '/admin/tempfiles/view?name=' + encodeURIComponent(this.dataset.filename);
+              window.open(url, '_blank');
+            });
+            // File name
+            var tdName = document.createElement('td');
+            tdName.className = 'table__body_item';
+            tdName.textContent = it.name.length > 25 ? it.name.slice(0, 22) + '...' : it.name;
+            tr.appendChild(tdName);
+            // Size
+            var tdSize = document.createElement('td');
+            tdSize.className = 'table__body_item text-end';
+            var sz = it.size;
+            if (sz < 1024) tdSize.textContent = sz + ' Б';
+            else if (sz < 1048576) tdSize.textContent = (sz / 1024).toFixed(1) + ' КБ';
+            else tdSize.textContent = (sz / 1048576).toFixed(1) + ' МБ';
+            tr.appendChild(tdSize);
+            // Date
+            var tdDate = document.createElement('td');
+            tdDate.className = 'table__body_item text-end';
+            var d = new Date((it.mtime || 0) * 1000);
+            var pad = function(n){ return n < 10 ? '0' + n : n; };
+            tdDate.textContent = d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+            tr.appendChild(tdDate);
+            // Owner
+            var tdOwner = document.createElement('td');
+            tdOwner.className = 'table__body_item';
+            tdOwner.textContent = it.owner || (it.user_id ? 'user#' + it.user_id : '');
+            tr.appendChild(tdOwner);
+            // Cat/Sub
+            var tdCat = document.createElement('td');
+            tdCat.className = 'table__body_item text-end';
+            tdCat.textContent = (it.cat_name || 'cat#' + it.cat_id) + ' / ' + (it.sub_name || 'sub#' + it.sub_id);
+            tr.appendChild(tdCat);
+            tbody.appendChild(tr);
+          }
+          if (items.length === 0) {
+            var tr = document.createElement('tr');
+            tr.innerHTML = '<td colspan="5" class="text-muted text-center">Нет temp-файлов</td>';
+            tbody.appendChild(tr);
+          }
+        })
+        .catch(function(err){ console.warn('[admin-tempfiles]', err); });
+    }
+    loadTempFiles();
+    setInterval(loadTempFiles, 10000);
   </script>
 
 </main>
