@@ -81,25 +81,34 @@ class LoggingConfig:
 					except Exception:
 						pass
 
-			def emit(self, record):
-				"""Emit a record, recovering from I/O errors by reopening the file stream."""
-				try:
-					super().emit(record)
-				except OSError:
+				def emit(self, record):
+					"""Emit a record, recovering from I/O errors by reopening the file stream."""
 					try:
-						# Try to reopen the file stream after an I/O error (e.g., disk full)
-						if self.stream:
-							try:
-								self.stream.close()
-							except Exception:
-								pass
-							self.stream = None
-						self.stream = self._open()
-						# Retry once
-						super().emit(record)
-					except Exception:
-						# Final fallback: let default handleError log to stderr
-						self.handleError(record)
+					    super().emit(record)
+					    # Reset error count on success to keep handler alive
+					    self.errors = 0
+					except OSError:
+					    try:
+					        # Try to reopen the file stream after an I/O error (e.g., disk full)
+					        if self.stream:
+					            try:
+					                self.stream.close()
+					            except Exception:
+					                pass
+					            self.stream = None
+					        self.stream = self._open()
+					        # Retry once
+					        super().emit(record)
+					        self.errors = 0
+					    except Exception:
+					        # Don't call handleError (which would disable handler after 5 errors)
+					        # Just reset errors and log to stderr directly
+					        self.errors = 0
+					        try:
+					            import sys as _sys
+					            _sys.stderr.write(f"[logging] Failed to emit record: {record.getMessage()[:200]}\n")
+					        except Exception:
+					            pass
 		# Root logger
 		root_logger = logging.getLogger()
 		root_logger.setLevel(logging.DEBUG)

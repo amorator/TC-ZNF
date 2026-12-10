@@ -119,25 +119,19 @@
         </style>
         <script>
           (function(){
-            var _colorizing = false;
             function colorizeLogs(){
-              if (_colorizing) return;
               var el = document.getElementById('logsView');
               if (!el) return;
               var html = el.innerHTML;
-              if (html.indexOf('<span class="log-line-') >= 0) return; // already colorized
-              _colorizing = true;
+              if (!html || html.indexOf('<span class="log-line-') >= 0) return;
               html = html.replace(/(\[WARNING\])/g, '<span class="log-line-WARNING">$1</span>');
               html = html.replace(/(\[ERROR\])/g, '<span class="log-line-ERROR">$1</span>');
               html = html.replace(/(\[CRITICAL\])/g, '<span class="log-line-CRITICAL">$1</span>');
               el.innerHTML = html;
-              _colorizing = false;
             }
-            var el = document.getElementById('logsView');
-            if (el) {
-              var mo = new MutationObserver(function(){ setTimeout(colorizeLogs, 50); });
-              mo.observe(el, { childList: true, subtree: true });
-            }
+            // Run once after page load and after AJAX updates
+            setTimeout(colorizeLogs, 500);
+            document.addEventListener('adminContentLoaded', colorizeLogs);
           })();
         </script>
         {% endraw %}
