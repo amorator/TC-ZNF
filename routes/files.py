@@ -225,6 +225,11 @@ def log_abandoned_recordings(app):
 					pass
 				size_bytes = os.path.getsize(full)
 				from modules.logging import log_action
+				# Dedup: skip if already logged for this (name, mtime) pair
+				dedup_key = (name, int(os.path.getmtime(full)))
+				with _abandoned_logged_lock:
+					if dedup_key in _abandoned_logged_set:
+						continue
 				log_action(
 					'RECORD_FAILED',
 					user_name,
@@ -232,11 +237,9 @@ def log_abandoned_recordings(app):
 					success=False
 				)
 				logged += 1
-				# Rename file to mark as already processed (prevents re-logging on next check)
-				try:
-					os.rename(full, full + '.abandoned')
-				except Exception:
-					pass
+				# Mark as logged (DO NOT rename file - rec_chunk must still find it)
+				with _abandoned_logged_lock:
+					_abandoned_logged_set.add(dedup_key)
 			except Exception:
 				pass
 		if logged:
@@ -1327,14 +1330,6 @@ def register(app, media_service, socketio=None) -> None:
 			cat_id = cat_id_from_args or cat_id_from_form
 			sub_id = sub_id_from_args or sub_id_from_form
 			
-			# Log received values for debugging
-			try:
-				referer = request.headers.get('Referer', '')
-				request_url = request.url
-				_log.info(f"[files/add/init] Received cat_id: args={cat_id_from_args}, form={cat_id_from_form}, final={cat_id}; sub_id: args={sub_id_from_args}, form={sub_id_from_form}, final={sub_id}, user={current_user.name}, referer={referer}, request_url={request_url}")
-			except Exception:
-				pass
-			
 			# Extract did/sdid from referer URL and resolve to cat_id/sub_id
 			referer = request.headers.get('Referer', '')
 			if referer and ('/files/' in referer):
@@ -1961,8 +1956,6 @@ def register(app, media_service, socketio=None) -> None:
 				sub_id = app._sql.subcategory_id_by_folder(
 					cat_id, dirs[sdid]) if cat_id else None
 				if cat_id and sub_id:
-					file_dir = app._sql.get_file_storage_path(cat_id, sub_id)
-				else:
 					file_dir = path.join(app._sql.config['files']['root'],
 										'files', dirs[0], dirs[sdid])
 			except Exception:
