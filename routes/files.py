@@ -2995,6 +2995,13 @@ def register(app, media_service, socketio=None) -> None:
 			log_action('RECORD_CONVERT', current_user.name,
 					f'file_id={id} name={name} is_audio={is_audio} queued',
 					(request.remote_addr or ''), True)
+			# Server-side RECORD_STOP (reliable, not dependent on frontend HTTP call)
+			try:
+				log_action('RECORD_STOP', current_user.name,
+						f'stop recording name={name}',
+						(request.remote_addr or ''), True)
+			except Exception:
+				pass
 			try:
 				stat = os.stat(source_path)
 				size_bytes = stat.st_size
