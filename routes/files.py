@@ -28,6 +28,10 @@ from modules.core import Config
 # Disable SSL warnings for self-signed certificates
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# Dedup cache for RECORD_STOP events (prevents duplicate logs from frontend double-calls)
+_last_stop_log = {}
+_last_stop_lock = threading.Lock()
+
 
 # Global list to track active upload threads
 active_upload_threads = []
@@ -2995,13 +2999,7 @@ def register(app, media_service, socketio=None) -> None:
 			log_action('RECORD_CONVERT', current_user.name,
 					f'file_id={id} name={name} is_audio={is_audio} queued',
 					(request.remote_addr or ''), True)
-			# Server-side RECORD_STOP (reliable, not dependent on frontend HTTP call)
-			try:
-				log_action('RECORD_STOP', current_user.name,
-						f'stop recording name={name}',
-						(request.remote_addr or ''), True)
-			except Exception:
-				pass
+
 			try:
 				stat = os.stat(source_path)
 				size_bytes = stat.st_size
@@ -3770,8 +3768,22 @@ def register(app, media_service, socketio=None) -> None:
 			status = data.get('status', 'SUCCESS')
 
 			if not action:
-				return jsonify({'error': 'Action is required'}), 400
-
+			    return jsonify({'error': 'Action is required'}), 400
+			
+			# Deduplicate RECORD_STOP logs (frontend may send twice)
+			if action == 'RECORD_STOP':
+			    dedup_key = f'{current_user.id}:{details}'
+			    with _last_stop_lock:
+			        last = _last_stop_log.get(dedup_key)
+			        now = time.time()
+			        if last and (now - last) < 60:
+			            # Already logged within 60 seconds, skip duplicate
+			            return jsonify({'status': 'skipped', 'reason': 'duplicate'}), 200
+			        _last_stop_log[dedup_key] = now
+			        # Keep cache bounded
+			        if len(_last_stop_log) > 500:
+			            _last_stop_log.clear()
+			
 			# Log the action
 			log_action(action,
 					current_user.name,
